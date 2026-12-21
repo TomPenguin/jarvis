@@ -1,0 +1,29 @@
+[project]
+name = "jarvis-agent"
+version = "0.1.0"
+description = "Jarvis orchestrator: Haru (speech.cpp) for the voice, a local LLM for the answers"
+requires-python = ">=3.11"
+dependencies = [
+  "websockets>=13",
+  "httpx>=0.27",
+  "sounddevice>=0.4.7",
+  "ddgs>=9",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+jarvis-agent = "jarvis_agent.main:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["jarvis_agent"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

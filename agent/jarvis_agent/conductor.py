@@ -32,8 +32,10 @@ class Conductor:
     # ------------------------------------------------------------ what Haru and the user said
 
     def on_haru_text(self, text: str, forced: bool) -> None:
-        """Every text event of /v1/dialogue: what Haru actually said, forced or not."""
-        self._haru_text += text
+        """Every text event of /v1/dialogue. Only the brain's words (forced) are remembered: what Haru makes up on
+        its own (a phone call it imagined, say) would otherwise reach the brain as something Jarvis really said."""
+        if forced:
+            self._haru_text += text
 
     def _flush_haru(self) -> None:
         said = re.sub(r"\s+", " ", self._haru_text).strip()

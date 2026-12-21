@@ -69,12 +69,25 @@ async def test_new_turn_cancels_the_old_answer_and_keeps_history():
     assert {"type": "say_cancel"} in sent[1:]
 
 
+async def test_haru_s_own_words_are_not_remembered():
+    b = FakeBrain(["はい。"])
+    c, _ = make(b)
+    await c.on_transcript("ただいま")
+    await c.wait()
+    c.on_haru_text("ご主人様にお電話いたします。", False)
+    c.on_haru_text("おかえりなさいませ。", True)
+    await c.on_transcript("今日は寒いね")
+    await c.wait()
+    history, _ = b.calls[1]
+    assert history == [{"role": "user", "content": "ただいま"}, {"role": "assistant", "content": "おかえりなさいませ。"}]
+
+
 async def test_history_is_bounded_and_starts_with_user():
     c, _ = make(FakeBrain([]), history_messages=3)
     for i in range(4):
         await c.on_transcript(f"質問{i}")
         await c.wait()
-        c.on_haru_text(f"答え{i}", False)
+        c.on_haru_text(f"答え{i}", True)
     assert len(c.history) <= 3 and c.history[0]["role"] == "user"
 
 

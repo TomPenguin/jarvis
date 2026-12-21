@@ -40,7 +40,7 @@ class Player:
     def play(self, pcm16: bytes) -> None:
         with self._lock:
             self._buf += pcm16
-            # Never fall more than a second behind: drop the oldest audio.
+            # Never fall more than two seconds behind: drop the oldest audio.
             excess = len(self._buf) - SAMPLE_RATE * 2
             if excess > 0:
                 del self._buf[:excess]

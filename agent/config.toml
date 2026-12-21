@@ -7,7 +7,8 @@ url = "ws://127.0.0.1:8080"
 max_seconds = 600
 voice = "jarvis"
 # リポジトリ直下からの相対パス
-card = "character-card.json"
+# 例文入りのカードだと、頭脳の答えより先に haru が例文を言い出す
+card = "cards/v2-no-examples.json"
 
 [asr]
 model = "haas-ja-v1.5"

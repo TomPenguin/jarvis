@@ -15,7 +15,6 @@ param(
     [string] $BrainHf = 'unsloth/Qwen3.5-9B-GGUF:Q4_K_M',
     [int]    $BrainGpuLayers = 24,
     [int]    $BrainContext = 8192,
-    [int]    $MaxSeconds = 600,
     [switch] $NoBrainServer
 )
 $ErrorActionPreference = 'Stop'
@@ -48,15 +47,21 @@ if (-not $NoBrainServer) {
 $py = Join-Path $here 'agent\.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $py)) {
     Write-Host 'Setting up agent\.venv ...'
-    & py -3 -m venv (Join-Path $here 'agent\.venv')
+    # py (the Python launcher) or, without it, python 3.11 or later on the PATH
+    if (Get-Command py -ErrorAction SilentlyContinue) { & py -3 -m venv (Join-Path $here 'agent\.venv') }
+    elseif (Get-Command python -ErrorAction SilentlyContinue) { & python -m venv (Join-Path $here 'agent\.venv') }
+    else { throw 'Python 3.11 or later not found: winget install Python.Python.3.12' }
+    if ($LASTEXITCODE -ne 0) { throw 'could not make agent\.venv' }
     & $py -m pip install -q -e (Join-Path $here 'agent')
+    if ($LASTEXITCODE -ne 0) { throw 'could not install the agent into agent\.venv' }
 }
 
 $speechArgs = @(
     'serve', "haru-4b:$HaruType", 'haas-ja-v1.5', 'silero-vad',
     '--port', $Port,
     '--language', 'ja',
-    '--talk.max-seconds', $MaxSeconds,
+    # The conversation's length goes in the orchestrator's start message (max_seconds in agent\config.toml):
+    # serve 0.20.0 takes no talk. options.
     # haas streams in 160 ms chunks and writes what was meant, without fillers
     '--asr.chunk-size-ms', '160',
     '--asr.transcript-mode', 'intended'

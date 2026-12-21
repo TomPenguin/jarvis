@@ -1,0 +1,93 @@
+name: build-speech
+
+# speech.cpp at the pin in speechcpp/PIN, with speechcpp/haru-say.patch, built for Windows x64 with Vulkan the way
+# speech.cpp's own release does (its .github/workflows/build.yml, job windows-vulkan).
+on:
+  workflow_dispatch:
+  push:
+    paths: ['speechcpp/**', '.github/workflows/build-speech.yml']
+  pull_request:
+    paths: ['speechcpp/**', '.github/workflows/build-speech.yml']
+
+jobs:
+  windows-vulkan:
+    runs-on: windows-2025
+    env:
+      VULKAN_VERSION: 1.4.357.0
+      CMAKE_OPTIONS: -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+      GGML_OPTIONS: -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+    steps:
+      # The patch is written with LF line ends; keep every checkout as it is in the repositories.
+      - name: Keep line ends
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+      - name: Read the pin
+        id: pin
+        run: |
+          Get-Content speechcpp/PIN | Where-Object { $_ -match '^\w+=' } | ForEach-Object { Add-Content $env:GITHUB_OUTPUT $_ }
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ steps.pin.outputs.repository }}
+          ref: ${{ steps.pin.outputs.commit }}
+          path: speech.cpp
+      - name: Apply the patch
+        working-directory: speech.cpp
+        run: |
+          git apply --whitespace=nowarn ../speechcpp/haru-say.patch
+          git status --short
+      - name: Name the ggml build
+        id: ggml
+        working-directory: speech.cpp
+        run: |
+          $commit = (git ls-tree HEAD ggml).Split()[2]
+          $bytes = [Text.Encoding]::UTF8.GetBytes("$env:CMAKE_OPTIONS $env:GGML_OPTIONS")
+          $options = (Get-FileHash -InputStream ([IO.MemoryStream]::new($bytes)) -Algorithm SHA256).Hash.Substring(0, 12)
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationVersion
+          Add-Content $env:GITHUB_OUTPUT "key=ggml-$commit-vulkan-$env:VULKAN_VERSION-vs$vs-$options"
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: speech.cpp/ggml-install
+          key: ${{ steps.ggml.outputs.key }}
+      - name: Install the Vulkan SDK
+        run: |
+          curl.exe -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\bin"
+      - name: Build ggml
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: speech.cpp
+        run: |
+          git submodule update --init --depth 1 ggml
+          $options = "$env:CMAKE_OPTIONS $env:GGML_OPTIONS" -split ' '
+          cmake -S ggml -B ggml-build @options "-DCMAKE_INSTALL_PREFIX=$PWD/ggml-install"
+          cmake --build ggml-build --config Release -j 4
+          cmake --install ggml-build --config Release
+      - name: Build
+        working-directory: speech.cpp
+        run: |
+          $options = $env:CMAKE_OPTIONS -split ' '
+          cmake -B build @options -DSPEECH_INSTALLED_GGML=ON "-DCMAKE_PREFIX_PATH=$PWD/ggml-install"
+          cmake --build build --config Release -j 4
+      - name: Check
+        working-directory: speech.cpp
+        run: |
+          $env:PATH = "$PWD\ggml-install\bin;$PWD\build\Release;$env:PATH"
+          & build/Release/haru-say-check.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & build/Release/speech.exe --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Package
+        working-directory: speech.cpp
+        run: |
+          New-Item -ItemType Directory ../package
+          Copy-Item build/Release/speech.exe, build/Release/speech.dll, include/speech.h, ggml-install/bin/ggml*.dll ../package/
+          Copy-Item ../speechcpp/PIN ../package/PIN.txt
+          Add-Content ../package/PIN.txt "patch=haru-say.patch"
+          Add-Content ../package/PIN.txt "jarvis=${{ github.sha }}"
+          Get-ChildItem ../package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: speech-jarvis-windows-x64-vulkan
+          path: package/

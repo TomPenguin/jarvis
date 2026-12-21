@@ -1,0 +1,655 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 47ce07b..5430963 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -311,6 +311,7 @@ speech_family(haru
+     src/families/haru/detokenizer.cpp
+     src/families/haru/prompt.cpp
+     src/families/haru/dialogue.cpp
++    src/families/haru/say.cpp
+     src/families/haru/voice-file.cpp
+ )
+ 
+@@ -729,6 +730,10 @@ add_executable(haru-dialogue-check checks/haru/haru-dialogue-check.cpp tools/com
+ target_include_directories(haru-dialogue-check PRIVATE checks tools/common)
+ target_link_libraries(haru-dialogue-check PRIVATE haru)
+ 
++# The rule by which text queued with "say" takes the place of Haru's draws, without a model file (jarvis patch).
++add_executable(haru-say-check checks/haru/haru-say-check.cpp)
++target_link_libraries(haru-say-check PRIVATE haru)
++
+ # Haru's text sampling against the cases of reference/haru/sampling_cases.py.
+ add_executable(haru-sampling-check checks/haru/haru-sampling-check.cpp tools/common/json-reader.cpp)
+ target_include_directories(haru-sampling-check PRIVATE checks tools/common)
+diff --git a/checks/haru/haru-say-check.cpp b/checks/haru/haru-say-check.cpp
+new file mode 100644
+index 0000000..52a1b70
+--- /dev/null
++++ b/checks/haru/haru-say-check.cpp
+@@ -0,0 +1,116 @@
++// Checks the rule by which text queued with "say" takes the place of Haru's draws (src/families/haru/say.h), on
++// streams of drawn tokens made up here, without a model file: the queue's tokens replace words in order, PAD stays
++// PAD while the model is in a turn, a silent model is made to start (EOP, then a frame that must speak), an empty queue
++// leaves every draw as it was, replace and cancel, and the count of tokens still to say. jarvis patch, not upstream.
++//
++// usage: haru-say-check
++
++#include <cstdio>
++#include <string>
++#include <vector>
++
++#include "haru/say.h"
++
++using namespace haru;
++
++namespace {
++
++constexpr int32_t PAD = 1, EOP = 2, EOS = 3;
++int failures = 0;
++
++void expect(bool ok, const std::string & what) {
++    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what.c_str());
++    if (!ok) failures++;
++}
++
++TextIds ids() {
++    TextIds t;
++    t.pad = PAD;
++    t.eop = EOP;
++    t.eos = EOS;
++    return t;
++}
++
++}  // namespace
++
++int main() {
++    {
++        SayQueue q(ids());
++        q.reset();
++        bool same = true;
++        for (int32_t t : {PAD, PAD, EOP, 100, 101, PAD, 102, PAD}) {
++            const SayChoice c = q.choose(t);
++            same = same && c.token == t && !c.forced && c.pending == 0 && !q.must_speak();
++        }
++        expect(same, "an empty queue leaves every draw as it was");
++    }
++    {
++        // The model is in a turn of its own: its words become the queue's, its pauses stay.
++        SayQueue q(ids());
++        q.reset();
++        q.choose(EOP);
++        q.choose(100);
++        q.put({500, 501, 502}, false);
++        const SayChoice a = q.choose(101), b = q.choose(PAD), c = q.choose(102), d = q.choose(103), e = q.choose(104);
++        expect(a.token == 500 && a.forced && a.pending == 2, "a drawn word becomes the queue's first token");
++        expect(b.token == PAD && !b.forced, "a PAD within the turn stays a PAD");
++        expect(c.token == 501 && d.token == 502 && d.pending == 0, "the queue's tokens follow in order");
++        expect(e.token == 104 && !e.forced, "once the queue is empty the model draws freely");
++    }
++    {
++        // A silent model is made to start: PAD becomes EOP at once after a start, then the next frame must speak.
++        SayQueue q(ids());
++        q.reset();
++        q.put({500, 501}, false);
++        expect(!q.must_speak(), "no must-speak before the EOP");
++        const SayChoice a = q.choose(PAD);
++        expect(a.token == EOP && a.forced, "a long-silent model's PAD becomes EOP");
++        expect(q.must_speak(), "the frame after EOP must speak");
++        const SayChoice b = q.choose(100);
++        expect(b.token == 500 && b.forced && !q.must_speak(), "its word is the queue's");
++    }
++    {
++        // After the model's own words, a short pause is kept and a long one ends in EOP.
++        SayQueue q(ids());
++        q.reset();
++        q.choose(EOP);
++        q.choose(100);
++        q.put({500}, false);
++        int eop_at = -1;
++        for (int i = 0; i < 10 && eop_at < 0; i++) {
++            if (q.choose(PAD).token == EOP) eop_at = i;
++        }
++        expect(eop_at == SayQueue::kIdleFrames, "EOP comes after " + std::to_string(SayQueue::kIdleFrames) + " PADs in a row (got " +
++                                                    std::to_string(eop_at) + ")");
++    }
++    {
++        // A natural EOP while text is queued makes the next frame speak.
++        SayQueue q(ids());
++        q.reset();
++        q.put({500}, false);
++        const SayChoice a = q.choose(EOP);
++        expect(a.token == EOP && !a.forced && q.must_speak(), "a drawn EOP is kept and the next frame must speak");
++    }
++    {
++        SayQueue q(ids());
++        q.reset();
++        q.put({500, 501}, false);
++        q.put({600}, false);
++        expect(q.pending() == 3, "append adds to the end");
++        q.put({700}, true);
++        expect(q.pending() == 1 && q.choose(100).token == 700, "replace takes the place of what was queued");
++        q.put({800, 801}, false);
++        q.cancel();
++        const SayChoice c = q.choose(100);
++        expect(q.pending() == 0 && c.token == 100 && !c.forced, "cancel drops the queue");
++    }
++    {
++        SayQueue q(ids());
++        q.reset();
++        q.put({500}, false);
++        const SayChoice c = q.choose(EOS);
++        expect(c.token == EOS && !c.forced && c.pending == 1, "EOS is never replaced");
++    }
++    std::printf("%s\n", failures ? "haru-say-check: FAILED" : "haru-say-check: all passed");
++    return failures ? 1 : 0;
++}
+diff --git a/docs/server.md b/docs/server.md
+index 62a0b5b..89bee26 100644
+--- a/docs/server.md
++++ b/docs/server.md
+@@ -454,12 +454,15 @@ and the text it began to say in it, also while the client speaks. OpenAI's clien
+ | `{"type":"start", ...}` | the first message: `sample_rate`, the rate of the audio it will send, the model's (24000 for `haru-4b`) unless given, and the model's request options by name, such as `voice`, `language`, `seed`, `speak_first` or Haru's character card (`name`, `persona`, ...), which `speech info` lists |
+ | binary messages | the audio heard, 16-bit little-endian mono PCM at `sample_rate`, in pieces of any length |
+ | `{"type":"hang_up"}` | ends the conversation; the audio short of a frame is dropped |
++| `{"type":"say","text":"...","mode":"append"}` | (jarvis patch) queues text for the model to say in its own voice and pacing: each frame on which it would speak a word speaks the queue's next token, pauses stay, and a silent model starts within a few frames. `mode` `replace` drops what was queued first |
++| `{"type":"say_cancel"}` | (jarvis patch) drops the text still queued |
+ 
+ | Server sends | Meaning |
+ |---|---|
+ | `{"type":"started","sample_rate":24000,"frame_samples":3200}` | the prompt has run; the model's rate and frame |
+ | binary messages | each frame of the model's audio, 16-bit little-endian mono PCM at the model's rate: the first answers the prompt, and each later one a frame heard |
+-| `{"type":"text","text":"..."}` | the text the model began to say in the frame that comes next |
++| `{"type":"text","text":"..."}` | the text the model began to say in the frame that comes next, with `"forced":true` where it came from `say` |
++| `{"type":"said"}` | (jarvis patch) the last token of the queued text went out with the frame before |
+ | `{"type":"end","frames":31,"samples":99200}` | the answer to `hang_up`, after the last frame; then the server closes |
+ | `{"type":"error","error":{...}}` | a failure, as in [Errors](#errors), such as an option out of range or `max_seconds` reached; then the server closes |
+ 
+diff --git a/include/speech.h b/include/speech.h
+index 5317ebd..d27fb22 100644
+--- a/include/speech.h
++++ b/include/speech.h
+@@ -1595,6 +1595,34 @@ SPEECH_API speech_status speech_dialogue_push(speech_dialogue * dialogue, const
+  */
+ SPEECH_API speech_status speech_dialogue_end(speech_dialogue * dialogue);
+ 
++/** How speech_dialogue_say() treats the text still queued. */
++typedef enum speech_say_mode {
++    /** The new text goes after it. */
++    SPEECH_SAY_APPEND = 0,
++    /** The new text takes its place. */
++    SPEECH_SAY_REPLACE = 1,
++} speech_say_mode;
++
++/**
++ * Queues UTF-8 `text` for the model to say during the conversation, in its own voice and at its own pace: each frame on
++ * which the model would speak a word speaks the queue's next token instead, frames on which it pauses stay pauses, and a
++ * model that has kept silent is made to start within a few frames. Once the queue is empty the model speaks freely
++ * again. Unlike the other calls on a conversation, this one may come from another thread while a frame is computed. A
++ * dialogue model that takes no text is SPEECH_ERROR_UNSUPPORTED. Not part of upstream speech.cpp (jarvis patch).
++ */
++SPEECH_API speech_status speech_dialogue_say(speech_dialogue * dialogue, const char * text, speech_say_mode mode);
++
++/** Drops the text speech_dialogue_say() queued and not yet said. Not part of upstream speech.cpp (jarvis patch). */
++SPEECH_API speech_status speech_dialogue_say_cancel(speech_dialogue * dialogue);
++
++/**
++ * Within the frame callback: whether the frame's text came from the queue of speech_dialogue_say() (1) or the model
++ * (0), and the queued tokens still to say after it. Before speech_dialogue_start() returns, the dialogue is not yet
++ * known to the caller; its first frame is never forced. Not part of upstream speech.cpp (jarvis patch).
++ */
++SPEECH_API int speech_dialogue_frame_forced(const speech_dialogue * dialogue);
++SPEECH_API size_t speech_dialogue_say_pending(const speech_dialogue * dialogue);
++
+ /** Why a request ended. */
+ typedef enum speech_stop {
+     /** It did all it was asked: the speech came to its end, or the audio was recognized, searched or enhanced whole. */
+diff --git a/src/api/dialogue.cpp b/src/api/dialogue.cpp
+index 93faaaf..cc68ffb 100644
+--- a/src/api/dialogue.cpp
++++ b/src/api/dialogue.cpp
+@@ -25,6 +25,8 @@ struct speech_dialogue {
+     std::vector<float> resampled;
+     /** Whether the conversation has ended, the callback stopped it, or a call failed. */
+     bool ended = false, stopped = false, failed = false;
++    /** What the frame being passed said of the queued text. */
++    DialogueSaid said;
+ };
+ 
+ namespace {
+@@ -87,7 +89,8 @@ speech_status speech_dialogue_start(const speech_request * request, int sample_r
+         }
+         speech_dialogue * self = d.get();
+         // Every frame passes here, so that no conversation passes audio that is not finite or a callback that stopped.
+-        DialogueSink sink = [self](const float * samples, size_t n, const std::string & text) {
++        DialogueSink sink = [self](const float * samples, size_t n, const std::string & text, const DialogueSaid & said) {
++            self->said = said;
+             for (size_t i = 0; i < n; i++) {
+                 if (!std::isfinite(samples[i])) throw Error(Fault::Device, "the model's audio came out as numbers that are not finite; run it on another device");
+             }
+@@ -129,4 +132,29 @@ speech_status speech_dialogue_end(speech_dialogue * dialogue) {
+     });
+ }
+ 
++speech_status speech_dialogue_say(speech_dialogue * dialogue, const char * text, speech_say_mode mode) {
++    return guarded([&] {
++        require(dialogue, "dialogue");
++        require(text, "text");
++        if (mode != SPEECH_SAY_APPEND && mode != SPEECH_SAY_REPLACE) throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "mode is APPEND or REPLACE", "mode");
++        require_open(*dialogue);
++        // No model lock: the stream's queue has its own, so that text may come while a frame is computed.
++        dialogue->stream->say(text, mode == SPEECH_SAY_REPLACE);
++        return SPEECH_OK;
++    });
++}
++
++speech_status speech_dialogue_say_cancel(speech_dialogue * dialogue) {
++    return guarded([&] {
++        require(dialogue, "dialogue");
++        require_open(*dialogue);
++        dialogue->stream->say("", true);
++        return SPEECH_OK;
++    });
++}
++
++int speech_dialogue_frame_forced(const speech_dialogue * dialogue) { return dialogue && dialogue->said.forced ? 1 : 0; }
++
++size_t speech_dialogue_say_pending(const speech_dialogue * dialogue) { return dialogue ? dialogue->said.pending : 0; }
++
+ }  // extern "C"
+diff --git a/src/api/speech.cpp b/src/api/speech.cpp
+index ee2966f..190a614 100644
+--- a/src/api/speech.cpp
++++ b/src/api/speech.cpp
+@@ -253,6 +253,10 @@ std::unique_ptr<EnhancementStream> Engine::start_enhancement(int, const RequestV
+     throw std::logic_error("the family's engine does not enhance speech, though the table of families says it does");
+ }
+ 
++void DialogueStream::say(const std::string &, bool) {
++    throw Error(Fault::Unsupported, "the dialogue model takes no text to say during a conversation");
++}
++
+ std::unique_ptr<DialogueStream> Engine::start_dialogue(const RequestValues &, DialogueSink) {
+     throw std::logic_error("the family's engine holds no conversation, though the table of families says it does");
+ }
+diff --git a/src/engines/engine.h b/src/engines/engine.h
+index f057618..9d20184 100644
+--- a/src/engines/engine.h
++++ b/src/engines/engine.h
+@@ -308,10 +308,22 @@ public:
+ 
+     /** Takes the next `n` samples at the model's rate; false once the sink has asked to stop. */
+     virtual bool push(const float * samples, size_t n) = 0;
++
++    /**
++     * Queues text for the model to say in its own voice, after what it holds or in its place where `replace`; empty
++     * text with `replace` drops it. May be called from another thread than push().
++     */
++    virtual void say(const std::string & text, bool replace);
++};
++
++/** What a frame's text was beside its words: whether it came from text queued by say(), and how many of its tokens remain. */
++struct DialogueSaid {
++    bool forced = false;
++    size_t pending = 0;
+ };
+ 
+ /** Where a conversation passes each frame: its audio and its text; false to stop. */
+-using DialogueSink = std::function<bool(const float * samples, size_t n, const std::string & text)>;
++using DialogueSink = std::function<bool(const float * samples, size_t n, const std::string & text, const DialogueSaid & said)>;
+ 
+ /**
+  * One loaded model of a family behind the C API, which has checked each value of a request against the family's table
+diff --git a/src/engines/haru-engine.cpp b/src/engines/haru-engine.cpp
+index 2f49d77..0c9ac89 100644
+--- a/src/engines/haru-engine.cpp
++++ b/src/engines/haru-engine.cpp
+@@ -41,7 +41,7 @@ public:
+     /** Runs the prompt and passes the first frame; the C API learns from its sink whether the caller stopped there. */
+     void start(const std::vector<int32_t> & card, const haru::Voice * voice, const haru::DialogueSettings & s) {
+         const haru::DialogueFrame f = dialogue_->start(card, voice ? voice->means : std::vector<float>(), voice ? voice->quietest : -1, s, random_);
+-        sink_(f.audio.data(), f.audio.size(), f.text);
++        sink_(f.audio.data(), f.audio.size(), f.text, {f.forced, f.pending});
+     }
+ 
+     bool push(const float * samples, size_t n) override {
+@@ -56,12 +56,20 @@ public:
+             }
+             const haru::DialogueFrame f = dialogue_->step(std::vector<float>(heard_.begin() + (std::ptrdiff_t) used, heard_.begin() + (std::ptrdiff_t) (used + frame)), random_);
+             used += frame;
+-            more = sink_(f.audio.data(), f.audio.size(), f.text);
++            more = sink_(f.audio.data(), f.audio.size(), f.text, {f.forced, f.pending});
+         }
+         heard_.erase(heard_.begin(), heard_.begin() + (std::ptrdiff_t) used);
+         return more;
+     }
+ 
++    void say(const std::string & text, bool replace) override {
++        if (text.empty() && replace) {
++            dialogue_->say_cancel();
++        } else {
++            dialogue_->say(text, replace);
++        }
++    }
++
+ private:
+     std::unique_ptr<haru::Dialogue> dialogue_;
+     haru::SeededRandomness random_;
+diff --git a/src/families/haru/dialogue.cpp b/src/families/haru/dialogue.cpp
+index 53c801a..84f72d6 100644
+--- a/src/families/haru/dialogue.cpp
++++ b/src/families/haru/dialogue.cpp
+@@ -72,7 +72,7 @@ uint64_t working_bytes(const ModelFile & m) {
+ 
+ Dialogue::Dialogue(const ModelFile & m, ggml_backend_t backend, ggml_backend_t cpu)
+     : m_(m), backend_(backend), tokenizer_(file_tokenizer(m)), added_(m, "haru.tokenizer"), codec_(m, backend), head_(m, backend),
+-      decoder_(m, "haru.text.", backend, 0, -1, cpu) {
++      decoder_(m, "haru.text.", backend, 0, -1, cpu), say_(file_text_ids(m)) {
+     ids_ = file_text_ids(m);
+     dry_config_ = file_dry(m);
+     settings_ = file_dialogue_settings(m);
+@@ -84,6 +84,11 @@ Dialogue::Dialogue(const ModelFile & m, ggml_backend_t backend, ggml_backend_t c
+ 
+ Dialogue::~Dialogue() = default;
+ 
++void Dialogue::say(const std::string & text, bool replace) {
++    // Tokenized as the text stream writes words, by the model's own tokenizer, without the card's added tokens.
++    say_.put(text.empty() ? std::vector<int32_t>() : tokenizer_->encode(text), replace);
++}
++
+ std::vector<float> Dialogue::encode_reference(const std::vector<float> & reference) {
+     codec_.reset_encoder();
+     std::vector<float> means = codec_.encode(reference);
+@@ -163,6 +168,7 @@ DialogueFrame Dialogue::start(const std::vector<int32_t> & card, const std::vect
+     codec_.reset_encoder();
+     codec_.reset_decoder();
+     must_speak_ = s.speak_first;
++    say_.reset();
+     decoder_.start(p.rows() + s.max_frames);
+ 
+     Graph g;
+@@ -231,10 +237,14 @@ DialogueFrame Dialogue::emit(Graph & g, ggml_tensor * hidden, Randomness & r, Di
+         stages->head_latents.insert(stages->head_latents.end(), z.begin(), z.end());
+     }
+     const Clock::time_point sampling = Clock::now();
+-    shape_logits(l, *dry_, two.data(), ids_, settings_.eop_bias, must_speak_);
++    shape_logits(l, *dry_, two.data(), ids_, settings_.eop_bias, must_speak_ || say_.must_speak());
+     must_speak_ = false;
+     DialogueFrame f;
+-    f.token = r.token(candidates(l, settings_.sampling));
++    // The draw is taken whether or not the queue replaces it, so that the conversation's random stream stays the same.
++    const SayChoice said = say_.choose(r.token(candidates(l, settings_.sampling)));
++    f.token = said.token;
++    f.forced = said.forced;
++    f.pending = said.pending;
+     times_.sampling += seconds_since(sampling);
+     latent_last_.resize(z.size());
+     for (size_t i = 0; i < z.size(); i++) latent_last_[i] = head_.unscale(z[i]);
+diff --git a/src/families/haru/dialogue.h b/src/families/haru/dialogue.h
+index f989066..439ad69 100644
+--- a/src/families/haru/dialogue.h
++++ b/src/families/haru/dialogue.h
+@@ -14,6 +14,7 @@
+ #include "qwen2-tokenizer.h"
+ #include "qwen35-decoder.h"
+ #include "sampler.h"
++#include "say.h"
+ 
+ namespace haru {
+ 
+@@ -67,6 +68,9 @@ struct DialogueFrame {
+     std::vector<float> audio;
+     int32_t token = 0;
+     std::string text;
++    /** Whether the token came from the text a caller asked the model to say, and how many of that text's remain. */
++    bool forced = false;
++    size_t pending = 0;
+ };
+ 
+ /** What a conversation computed on the way, for a check: each in ggml order, appended frame by frame. */
+@@ -133,6 +137,14 @@ public:
+     /** Takes the user's next frame, frame_samples() samples at 24 kHz, and gives the model's next frame. */
+     DialogueFrame step(const std::vector<float> & user, Randomness & r, DialogueStages * stages = nullptr);
+ 
++    /**
++     * Queues `text` for the model to say in its own voice and pacing, as SayQueue describes: after what it already
++     * holds, or in its place where `replace`. May be called from another thread while a frame is computed.
++     */
++    void say(const std::string & text, bool replace);
++    /** Drops the text still to say; the model draws freely from its next frame. */
++    void say_cancel() { say_.cancel(); }
++
+     /** Whether the conversation has given its max_frames frames. */
+     bool done() const { return frames_ >= settings_.max_frames; }
+     /** The time spent in each part of the frames since the conversation started, its first frame's included. */
+@@ -167,6 +179,7 @@ private:
+     int64_t latent_ = 0, hidden_ = 0, frames_ = 0;
+     float noise_std_ = 0.0f, norm_eps_ = 0.0f;
+     bool must_speak_ = false;
++    SayQueue say_;
+     std::vector<float> silence_;
+     /** The last frame's token and latent, which the next step's row takes. */
+     int32_t token_ = 0;
+diff --git a/src/families/haru/say.cpp b/src/families/haru/say.cpp
+new file mode 100644
+index 0000000..225d71e
+--- /dev/null
++++ b/src/families/haru/say.cpp
+@@ -0,0 +1,55 @@
++#include "say.h"
++
++namespace haru {
++
++void SayQueue::put(const std::vector<int32_t> & tokens, bool replace) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (replace) queue_.clear();
++    queue_.insert(queue_.end(), tokens.begin(), tokens.end());
++}
++
++void SayQueue::cancel() {
++    std::lock_guard<std::mutex> lock(mutex_);
++    queue_.clear();
++}
++
++size_t SayQueue::pending() const {
++    std::lock_guard<std::mutex> lock(mutex_);
++    return queue_.size();
++}
++
++void SayQueue::reset() {
++    std::lock_guard<std::mutex> lock(mutex_);
++    queue_.clear();
++    pads_ = idle_frames_;
++    last_ = -1;
++}
++
++bool SayQueue::must_speak() const {
++    std::lock_guard<std::mutex> lock(mutex_);
++    return !queue_.empty() && last_ == ids_.eop;
++}
++
++SayChoice SayQueue::choose(int32_t sampled) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    SayChoice c;
++    c.token = sampled;
++    if (!queue_.empty()) {
++        if (!silent(sampled)) {
++            // The model would speak a word here: it speaks the next of the queue's.
++            c.token = queue_.front();
++            queue_.pop_front();
++            c.forced = true;
++        } else if (sampled == ids_.pad && pads_ >= idle_frames_ && last_ != ids_.eop) {
++            // The model has been silent a while: the frame before speaking, after which it must speak.
++            c.token = ids_.eop;
++            c.forced = true;
++        }
++    }
++    pads_ = c.token == ids_.pad ? pads_ + 1 : 0;
++    last_ = c.token;
++    c.pending = queue_.size();
++    return c;
++}
++
++}  // namespace haru
+diff --git a/src/families/haru/say.h b/src/families/haru/say.h
+new file mode 100644
+index 0000000..05b563b
+--- /dev/null
++++ b/src/families/haru/say.h
+@@ -0,0 +1,62 @@
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <deque>
++#include <mutex>
++#include <vector>
++
++#include "sampler.h"
++
++namespace haru {
++
++/** What a frame's text token became once the queue of text to say had its turn. */
++struct SayChoice {
++    int32_t token = 0;
++    /** Whether the token is the queue's rather than the model's draw. */
++    bool forced = false;
++    /** The queue's tokens still to say after this frame. */
++    size_t pending = 0;
++};
++
++/**
++ * Text a caller asks the model to say during a conversation, as tokens of the model's own tokenizer, and the rule by
++ * which they take the place of the model's draws while any are left. The model keeps its own pacing: a frame on which it
++ * draws a word takes the queue's next token instead, a PAD stays a PAD, and EOP stays EOP. A model that has kept
++ * silent for `idle_frames` frames in a row is made to start: the PAD it draws becomes EOP, the frame before speaking,
++ * and on the frame after an EOP the model must speak (PAD, EOP and EOS are banned), so that its word is the queue's.
++ * Once the queue is empty the model draws freely again. put(), cancel() and pending() may be called from any thread.
++ */
++class SayQueue {
++public:
++    static constexpr int kIdleFrames = 3;
++
++    explicit SayQueue(const TextIds & ids, int idle_frames = kIdleFrames) : ids_(ids), idle_frames_(idle_frames) {}
++
++    /** Adds `tokens` to the end of the queue, or, where `replace`, puts them in place of what it held. */
++    void put(const std::vector<int32_t> & tokens, bool replace);
++    /** Drops what the queue holds. */
++    void cancel();
++    /** The tokens still to say. */
++    size_t pending() const;
++    /** Empties the queue and forgets the stream, as a conversation's start does; the model counts as long silent. */
++    void reset();
++
++    /** Whether the frame about to be drawn must be a word: the last was EOP and there is text to say. */
++    bool must_speak() const;
++    /** The token the frame takes, the model having drawn `sampled`. */
++    SayChoice choose(int32_t sampled);
++
++private:
++    bool silent(int32_t t) const { return t == ids_.pad || t == ids_.eop || t == ids_.eos; }
++
++    TextIds ids_;
++    int idle_frames_;
++    mutable std::mutex mutex_;
++    std::deque<int32_t> queue_;
++    /** The frames in a row whose token was PAD, up to the last. */
++    int64_t pads_ = 0;
++    int32_t last_ = -1;
++};
++
++}  // namespace haru
+diff --git a/tools/server/dialogue.cpp b/tools/server/dialogue.cpp
+index d48b0e4..e042bd6 100644
+--- a/tools/server/dialogue.cpp
++++ b/tools/server/dialogue.cpp
+@@ -35,11 +35,18 @@ struct Talking {
+     bool gone = false;
+     uint64_t frames = 0, samples = 0;
+     std::vector<int16_t> pcm;
++    /** The conversation, once speech_dialogue_start() has returned it, whose frames tell what came from "say". */
++    speech_dialogue * dialogue = nullptr;
+ };
+ 
+-void send_frame(Talking & t, const std::vector<int16_t> & pcm, const std::string & text) {
+-    if (!text.empty() && !t.ws.send("{\"type\":\"text\",\"text\":" + json_string(text) + "}")) t.gone = true;
++void send_frame(Talking & t, const std::vector<int16_t> & pcm, const std::string & text, bool forced = false, bool said = false) {
++    if (!text.empty() &&
++        !t.ws.send("{\"type\":\"text\",\"text\":" + json_string(text) + (forced ? ",\"forced\":true" : "") + "}")) {
++        t.gone = true;
++    }
+     if (!t.gone && !t.ws.send(reinterpret_cast<const char *>(pcm.data()), pcm.size() * sizeof(int16_t))) t.gone = true;
++    // The last token of the text "say" queued has gone out with this frame.
++    if (!t.gone && said && !t.ws.send("{\"type\":\"said\"}")) t.gone = true;
+ }
+ 
+ int on_frame(const float * s, size_t n, const char * text, void * user_data) {
+@@ -47,7 +54,8 @@ int on_frame(const float * s, size_t n, const char * text, void * user_data) {
+     t.pcm.resize(n);
+     for (size_t i = 0; i < n; i++) t.pcm[i] = (int16_t) std::lround(std::max(-1.0f, std::min(1.0f, s[i])) * 32767.0f);
+     if (t.started) {
+-        send_frame(t, t.pcm, text);
++        const bool forced = t.dialogue && speech_dialogue_frame_forced(t.dialogue);
++        send_frame(t, t.pcm, text, forced, forced && speech_dialogue_say_pending(t.dialogue) == 0);
+     } else {
+         t.early.emplace_back(t.pcm, text);
+     }
+@@ -151,6 +159,7 @@ private:
+         speech_dialogue * raw = nullptr;
+         check(speech_dialogue_start(request.get(), rate, on_frame, &talking_, &raw));
+         dialogue_.reset(raw);
++        talking_.dialogue = raw;
+         if (!ws_.send("{\"type\":\"started\",\"sample_rate\":" + std::to_string(speech_model_info_sample_rate(info.get())) +
+                       ",\"frame_samples\":" + std::to_string(speech_model_info_frame_samples(info.get())) + "}")) {
+             outcome_ = "gone";
+@@ -184,8 +193,14 @@ private:
+             }
+             const JsonValue event = parse(message, got);
+             const JsonValue * type = event.member("type");
++            if (type && (type->text == "say" || type->text == "say_cancel")) {
++                say(event, type->text == "say_cancel");
++                continue;
++            }
+             if (!type || type->text != "hang_up") {
+-                throw ApiError{400, "During a conversation the client sends its audio in binary messages and ends it with {\"type\": \"hang_up\"}.",
++                throw ApiError{400, "During a conversation the client sends its audio in binary messages, text for the model to say with "
++                                    "{\"type\": \"say\", \"text\", \"mode\"} or {\"type\": \"say_cancel\"}, and ends it with "
++                                    "{\"type\": \"hang_up\"}.",
+                                "type", "invalid_value"};
+             }
+             check(speech_dialogue_end(dialogue_.get()));
+@@ -198,6 +213,27 @@ private:
+         }
+     }
+ 
++    /**
++     * {"type": "say", "text": "...", "mode": "append" | "replace"} queues text for the model to say, after what is
++     * queued unless mode is "replace"; {"type": "say_cancel"} drops what is queued.
++     */
++    void say(const JsonValue & event, bool cancel) {
++        if (cancel) {
++            check(speech_dialogue_say_cancel(dialogue_.get()));
++            return;
++        }
++        const JsonValue * text = event.member("text");
++        if (!text || text->kind != JsonValue::Kind::String) throw ApiError{400, "say takes the text to say as a string.", "text", "invalid_type"};
++        speech_say_mode mode = SPEECH_SAY_APPEND;
++        if (const JsonValue * m = event.member("mode")) {
++            if (m->kind != JsonValue::Kind::String || (m->text != "append" && m->text != "replace")) {
++                throw ApiError{400, "say's mode is \"append\" or \"replace\".", "mode", "invalid_value"};
++            }
++            if (m->text == "replace") mode = SPEECH_SAY_REPLACE;
++        }
++        check(speech_dialogue_say(dialogue_.get(), text->text.c_str(), mode));
++    }
++
+     JsonValue parse(const std::string & message, httplib::ws::ReadResult got) const {
+         if (got != httplib::ws::Text) throw ApiError{400, "A conversation begins with a text message, {\"type\": \"start\"}.", "", "invalid_value"};
+         try {
+@@ -226,6 +262,7 @@ private:
+     void release() {
+         if (released_) return;
+         released_ = true;
++        talking_.dialogue = nullptr;
+         dialogue_.reset();
+         busy_ = false;
+     }

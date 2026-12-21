@@ -1,0 +1,54 @@
+# ジャービス司令塔の設定。start-agent.ps1 がこのファイルを渡す。
+
+[speech]
+# パッチ済み speech serve のアドレス
+url = "ws://127.0.0.1:8080"
+# 会話の長さの上限（秒）。長いほど VRAM を使う
+max_seconds = 600
+voice = "jarvis"
+# リポジトリ直下からの相対パス
+# 例文入りのカードだと、頭脳の答えより先に haru が例文を言い出す
+card = "cards/v2-no-examples.json"
+
+[asr]
+model = "haas-ja-v1.5"
+# 発話の終わりとみなす無音（ミリ秒）
+silence_duration_ms = 500
+# この長さ未満、または下の相槌だけの発話には頭脳を呼ばない
+min_chars = 2
+ignore = ["うん", "はい", "ええ", "そう", "そうそう", "へえ", "なるほど", "ああ", "えー", "えっと", "あの"]
+
+[brain]
+# llama-server（OpenAI 互換）
+url = "http://127.0.0.1:8081/v1"
+model = "qwen3.5-9b"
+temperature = 0.6
+max_tokens = 400
+# 覚えておく直近のやりとり（発話の数）
+history_messages = 16
+max_tool_rounds = 3
+# 考える過程を出さない（Qwen3.5 系）
+disable_thinking = true
+# 道具を使い始めたときに先に言わせる一言。空なら言わない
+tool_filler = "少々お待ちください。お調べします。"
+system_prompt = """
+あなたは家の執事AI「ジャービス」です。主人のことは「マスター」と呼びます。
+あなたの答えは、そのまま音声で読み上げられます。
+- 丁寧語で、一文を短く、全体で一〜三文で答える。
+- 記号、箇条書き、URL、絵文字、英語の略語の羅列は使わない。数字は読みやすく書く。
+- 分からないことは分からないと言う。天気やニュースなど、知らない最新の事実をでっち上げない。
+- 調べる道具があるときは、最新の情報が要る質問で使い、結果を短くまとめて話す。
+- 皮肉は要所でだけ、淡々と一言添える。
+"""
+
+[web_search]
+# 検索語だけが DuckDuckGo に送られる。止めるときは false にする
+enabled = true
+backend = "duckduckgo"
+region = "jp-jp"
+max_results = 4
+
+[audio]
+# sounddevice のデバイス名か番号。空なら既定のデバイス
+input_device = ""
+output_device = ""

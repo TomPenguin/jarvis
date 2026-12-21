@@ -1,0 +1,6 @@
+# Voice references and voice files: recordings are not published.
+voice/
+# Generated audio (A/B takes, prompts, TTS samples).
+samples/
+*.wav
+*.gguf

@@ -20,7 +20,3 @@
 2. 結果のいちばん良い設定を `character-card.json` と `start-jarvis.ps1` に反映する（temperature を変えるなら `--temperature` を足す）。
 3. `conversation-test-script.md` の場面で、人が Talk タブで確かめる。
 4. それでも会話にならなければ、設計書 Phase 1（ASR → Claude → Irodori で答えを読む）に進む。haru は相槌と受け付け担当に下げる。
-
-## 既知の小さな不具合
-
-- `ab-script.ps1` の結果テキストに、speech の「♪ ファイル名…」の行が混ざる（文字コードの関係で除外のパターンに引っかからない）。results.md を読むときは無視してよい。

@@ -80,7 +80,7 @@ haru が声と受け答えの間（ま）を受け持ち、別の言語モデル
 speech serve と llama-server が別ウィンドウで立ち上がり、このウィンドウで司令塔が動く。**ヘッドホンで**話す。Ctrl+C で全部止まる。
 
 - 設定は `agent\config.toml` ひとつ。頭脳への指示（`system_prompt`）、相槌として無視する言葉、会話を覚えておく長さなど。
-- **ウェブ検索は最初は切ってある。** 使うときは `agent\config.toml` の `[web_search]` で `enabled = true` にする。検索語だけが DuckDuckGo に送られる。会話の音声や文字起こしの全文は外に出ない。
+- **ウェブ検索は最初から使える。** 検索語だけが DuckDuckGo に送られ、会話の音声や文字起こしの全文は外に出ない。止めるときは `agent\config.toml` の `[web_search]` で `enabled = false` にする。
 - 頭脳が道具を使い始めると、haru に先に「少々お待ちください。お調べします。」と言わせる（`tool_filler`）。
 
 ### VRAM の目安（16GB）

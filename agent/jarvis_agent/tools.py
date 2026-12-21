@@ -1,4 +1,4 @@
-"""The brain's tools. web_search sends only the query to DuckDuckGo, and only when [web_search] enabled is true."""
+"""The brain's tools. web_search sends only the query to DuckDuckGo."""
 
 from __future__ import annotations
 

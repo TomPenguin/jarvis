@@ -83,6 +83,6 @@ def test_repo_config_and_card_load():
 
     root = Path(__file__).resolve().parents[2]
     cfg = load(root / "agent" / "config.toml")
-    assert cfg.web_search.enabled is False
+    assert cfg.web_search.enabled is True
     card = load_card(cfg)
     assert card["name"] == "ジャービス" and isinstance(card["persona"], str) and card["language"] == "ja"

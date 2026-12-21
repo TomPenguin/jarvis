@@ -106,9 +106,9 @@ async def test_unknown_tool_and_bad_arguments_become_results():
     assert "JSON" in await box.call("web_search", "{oops")
 
 
-def test_web_search_is_off_by_default():
-    assert build_toolbox(WebSearchConfig()).specs == []
-    assert len(build_toolbox(WebSearchConfig(enabled=True)).specs) == 1
+def test_web_search_can_be_turned_off():
+    assert len(build_toolbox(WebSearchConfig()).specs) == 1
+    assert build_toolbox(WebSearchConfig(enabled=False)).specs == []
 
 
 async def test_web_search_sends_only_the_query_and_trims_results():

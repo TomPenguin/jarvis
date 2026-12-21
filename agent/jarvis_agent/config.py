@@ -39,7 +39,7 @@ class BrainConfig:
 
 @dataclass
 class WebSearchConfig:
-    enabled: bool = False
+    enabled: bool = True
     backend: str = "duckduckgo"
     region: str = "jp-jp"
     max_results: int = 4

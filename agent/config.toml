@@ -41,8 +41,8 @@ system_prompt = """
 """
 
 [web_search]
-# 検索語が家の外（DuckDuckGo）に出るため、既定は無効。使うときだけ true にする
-enabled = false
+# 検索語だけが DuckDuckGo に送られる。止めるときは false にする
+enabled = true
 backend = "duckduckgo"
 region = "jp-jp"
 max_results = 4

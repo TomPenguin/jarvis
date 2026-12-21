@@ -56,7 +56,7 @@ foreach ($s in $Setups) {
         if ($temp) { $a += @('--temperature', $temp) }
         $a += @('-o', (Join-Path $out "$($l.id)-$name.wav"), (Join-Path $prompts "$($l.id).wav"))
         $r = Invoke-Speech $a
-        $text = (($r | Where-Object { $_ -notmatch '^(✓|♪|↓)|Loaded|Fetch|━' }) -join ' ').Trim()
+        $text = (($r | Where-Object { $_ -notmatch '^(✓|♪|↓)|Loaded|Fetch|━|\.wav' }) -join ' ').Trim()
         $results["$($l.id)|$name"] = $text
         Write-Host ("{0,-12} {1,-8} {2}" -f $l.id, $name, $text)
     }
